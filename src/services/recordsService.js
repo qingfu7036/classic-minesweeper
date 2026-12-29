@@ -80,12 +80,16 @@ function sanitizeHistory(raw) {
 }
 
 export function createRecordsService({ storage, historyLimit = HISTORY_LIMIT } = {}) {
-  const raw = storage.read(STORAGE_KEYS.records, null);
-  let data = {
-    best: sanitizeBest(isPlainObject(raw) ? raw.best : null),
-    stats: sanitizeStats(isPlainObject(raw) ? raw.stats : null),
-    history: sanitizeHistory(isPlainObject(raw) ? raw.history : null),
-  };
+  function load() {
+    const raw = storage.read(STORAGE_KEYS.records, null);
+    return {
+      best: sanitizeBest(isPlainObject(raw) ? raw.best : null),
+      stats: sanitizeStats(isPlainObject(raw) ? raw.stats : null),
+      history: sanitizeHistory(isPlainObject(raw) ? raw.history : null),
+    };
+  }
+  let data = load();
+  function refresh() { data = load(); }
 
   function persist() {
     storage.write(STORAGE_KEYS.records, data);
@@ -93,6 +97,7 @@ export function createRecordsService({ storage, historyLimit = HISTORY_LIMIT } =
 
   /** 记录一局结束。返回是否刷新了最佳成绩。 */
   function recordGame(result) {
+    refresh();
     const difficultyId = result.custom ? 'custom' : String(result.difficultyId);
     const won = result.result === 'win';
 
@@ -134,6 +139,7 @@ export function createRecordsService({ storage, historyLimit = HISTORY_LIMIT } =
 
   return {
     recordGame,
+    refresh,
     getBest(difficultyId) {
       return data.best[difficultyId] ?? null;
     },
@@ -152,6 +158,7 @@ export function createRecordsService({ storage, historyLimit = HISTORY_LIMIT } =
       return data.history.map((item) => ({ ...item }));
     },
     clearHistory() {
+      refresh();
       data.history = [];
       persist();
     },

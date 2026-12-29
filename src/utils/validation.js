@@ -20,9 +20,11 @@ function toInteger(value) {
  */
 export function validateCustomConfig(input = {}) {
   const errors = {};
-  const rows = toInteger(input.rows);
-  const cols = toInteger(input.cols);
-  const mines = toInteger(input.mines);
+  const parse = (value) => typeof value === 'number' ? value
+    : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  const rows = parse(input.rows);
+  const cols = parse(input.cols);
+  const mines = parse(input.mines);
 
   if (!Number.isInteger(rows)) errors.rows = '行数必须是整数';
   else if (rows < CUSTOM_LIMITS.minRows || rows > CUSTOM_LIMITS.maxRows) {

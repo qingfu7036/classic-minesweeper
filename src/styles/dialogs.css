@@ -51,7 +51,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
+  flex: 0 0 30px;
   padding: 0 4px 0 10px;
   background: linear-gradient(180deg, var(--aero-1) 0%, var(--aero-2) 42%, var(--aero-3) 62%, var(--aero-4) 100%);
   border-bottom: 1px solid var(--aero-border-dark);
@@ -68,7 +68,7 @@
 
 .dialog__close {
   margin-left: auto;
-  width: 32px;
+  flex: 0 0 32px;
   height: 22px;
   border: 1px solid rgba(255, 255, 255, 0.75);
   border-radius: 2px;
@@ -118,6 +118,7 @@
   flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 10px 16px 14px;
   border-top: 1px solid #e2e2e2;
@@ -297,10 +298,15 @@
 }
 
 /* ---- 提示浮层（成就解锁 / 一般提示） ---- */
+body:has(.overlay:not([hidden]), .menu.is-open) .toasts {
+  visibility: hidden;
+}
+
 .toasts {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: clamp(4px, 3vw, 18px);
+  bottom: clamp(4px, 3vh, 18px);
+  width: min(320px, 94vw);
   z-index: 200;
   display: flex;
   flex-direction: column;
@@ -314,8 +320,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 220px;
-  max-width: 320px;
+  min-width: min(220px, 100%);
+  max-width: min(320px, 100%);
   padding: 9px 12px;
   border: 1px solid var(--aero-border);
   border-radius: 5px;
@@ -367,5 +373,76 @@
   to {
     opacity: 0;
     transform: translateY(6px);
+  }
+}
+
+/* 初级棋盘的独立窗口很窄，优先让操作按钮、输入框和提示文字完整可见。 */
+@media (max-width: 340px), (max-height: 380px) {
+  .overlay {
+    padding: 4px;
+  }
+
+  .dialog {
+    width: min(100%, 460px);
+    max-height: 100%;
+  }
+
+  .dialog--wide {
+    width: min(100%, 560px);
+  }
+
+  .dialog__body {
+    padding: 8px;
+    overflow-wrap: anywhere;
+    scrollbar-width: thin;
+  }
+
+  .dialog__footer {
+    gap: 5px;
+    padding: 7px;
+  }
+
+  .dialog__footer .btn {
+    min-width: min(64px, 100%);
+    max-width: 100%;
+    padding-inline: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr) 68px;
+    gap: 5px;
+  }
+
+  .form-grid input[type='number'] {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 3px;
+  }
+
+  .field-error:empty {
+    display: none;
+  }
+
+  .achievement {
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 4px;
+    padding: 5px;
+  }
+
+  .achievement__state {
+    grid-column: 2;
+    white-space: normal;
+  }
+
+  .record-table th,
+  .record-table td {
+    padding: 4px 2px;
+  }
+
+  .toast {
+    gap: 5px;
+    padding: 6px;
+    overflow-wrap: anywhere;
   }
 }

@@ -25,8 +25,12 @@ export function createInputController({ board, renderer, engine, face, hooks = {
   let pressedIndex = null;
   let chordIndex = null;
   let chordDone = false;
+  let chordPreview = false;
   const rightDragMarked = new Set();
 
+  const doc = board.ownerDocument;
+  const view = doc.defaultView;
+  const blocked = () => engine.isLocked() || Boolean(hooks.blocked?.());
   const cellAt = (index) => (index === null ? null : engine.state.board[index] ?? null);
 
   function syncFace() {
@@ -43,6 +47,7 @@ export function createInputController({ board, renderer, engine, face, hooks = {
     pressedIndex = null;
     chordIndex = null;
     chordDone = false;
+    chordPreview = false;
     renderer.clearPressed();
   }
 
@@ -56,6 +61,7 @@ export function createInputController({ board, renderer, engine, face, hooks = {
     chordIndex = index;
     pressedIndex = null;
     chordDone = false;
+    chordPreview = true;
     renderer.setPressed(neighborIndexes(index, engine.state.rows, engine.state.cols));
   }
 
@@ -66,6 +72,8 @@ export function createInputController({ board, renderer, engine, face, hooks = {
   }
 
   function openAt(index) {
+    const cell = cellAt(index);
+    if (blocked() || !cell || cell.open || cell.mark === MARK.FLAG || hooks.beforeOpen?.(index)) return;
     const result = engine.open(index);
     notify({ type: 'open', index, result });
     return result;
@@ -78,49 +86,44 @@ export function createInputController({ board, renderer, engine, face, hooks = {
   }
 
   function handleMouseDown(event) {
+    if (blocked()) return;
     const index = renderer.indexFromTarget(event.target);
-    if (engine.isLocked()) return;
-
-    if (event.button === 1) {
-      event.preventDefault();
-      middleDown = true;
-      const cell = cellAt(index);
-      if (cell && cell.open && cell.adjacent > 0) pressChord(index);
-      syncFace();
-      return;
-    }
+    const cell = cellAt(index);
+    if (!cell) return;
 
     if (event.button === 2) {
       rightDown = true;
-      const cell = cellAt(index);
-      if (cell && !cell.open) {
-        markAt(index);
+      rightDragMarked.clear();
+      if (!cell.open) {
         rightDragMarked.add(index);
-      } else if (cell && cell.open) {
-        pressChord(index);
+        markAt(index);
       }
-      syncFace();
+      // 快速开格的预览只由左键或中键发起。双键组合无论先后都包含一次左键按下。
+    } else if (event.button === 0 || event.button === 1) {
+      if (event.button === 1) {
+        event.preventDefault();
+        middleDown = true;
+      } else {
+        leftDown = true;
+      }
+      if (cell.open && cell.adjacent > 0) pressChord(index);
+      else if (event.button === 0 && !cell.open && cell.mark !== MARK.FLAG) pressSingle(index);
+    } else {
       return;
-    }
-
-    if (event.button !== 0) return;
-    leftDown = true;
-    const cell = cellAt(index);
-    if (cell && cell.open) {
-      if (cell.adjacent > 0) pressChord(index);
-    } else if (cell && cell.mark !== MARK.FLAG) {
-      pressSingle(index);
     }
     syncFace();
   }
 
   function handleMouseUp(event) {
-    const index = renderer.indexFromTarget(event.target);
-    if (event.button === 0) leftDown = false;
-    else if (event.button === 2) rightDown = false;
-    else if (event.button === 1) middleDown = false;
+    if (event.button === 0 && leftDown) leftDown = false;
+    else if (event.button === 1 && middleDown) middleDown = false;
+    else if (event.button === 2 && rightDown) {
+      rightDown = false;
+      rightDragMarked.clear();
+    } else return; // 失焦或换局后到达的旧松键事件
 
-    if (!engine.isLocked()) {
+    const index = renderer.indexFromTarget(event.target);
+    if (!blocked()) {
       if (chordIndex !== null && !chordDone && index === chordIndex) {
         chordDone = true;
         chordAt(chordIndex);
@@ -128,33 +131,38 @@ export function createInputController({ board, renderer, engine, face, hooks = {
         openAt(pressedIndex);
       }
     }
-
-    // 还有其它键按住时保留按下预览：
-    // 否则「左键按下 A → 右击 B → 松开 B → 松开 A」会把左键的开格动作静默吞掉。
-    if (!leftDown && !rightDown && !middleDown) {
-      clearPress();
-      rightDragMarked.clear();
-    }
-    syncFace();
+    // 双键快速开格只执行一次，另一键释放前不再开始开格或标记手势。
+    if (blocked() || (!leftDown && !rightDown && !middleDown)) resetPress();
+    else syncFace();
   }
 
   function handleMouseMove(event) {
-    if (engine.isLocked()) return;
+    if (!leftDown && !rightDown && !middleDown) return;
+    const held = (leftDown ? 1 : 0) | (rightDown ? 2 : 0) | (middleDown ? 4 : 0);
+    if (blocked() || (event.buttons & held) !== held) {
+      // 鼠标在窗口外松开时，浏览器可能没有收到 mouseup。
+      resetPress();
+      return;
+    }
     const index = renderer.indexFromTarget(event.target);
-    if (index === null) return;
-
+    if (index === null || chordDone) return;
+    if (chordIndex !== null) {
+      // 轻微移动仍落在原数字格时保留预览。离开数字时不能把该手势变成普通开格。
+      if (index === chordIndex && !chordPreview) pressChord(index);
+      else if (index !== chordIndex && chordPreview) {
+        chordPreview = false;
+        renderer.clearPressed();
+      }
+      return;
+    }
+    const cell = cellAt(index);
     if (rightDown && !leftDown) {
       if (rightDragMarked.has(index)) return;
       rightDragMarked.add(index);
-      const cell = cellAt(index);
       if (cell && !cell.open) markAt(index);
-      return;
-    }
-
-    if (leftDown && !rightDown) {
-      const cell = cellAt(index);
+    } else if (leftDown && !rightDown) {
       if (cell && !cell.open && cell.mark !== MARK.FLAG) {
-        pressSingle(index);
+        if (index !== pressedIndex) pressSingle(index);
       } else {
         clearPress();
       }
@@ -163,7 +171,7 @@ export function createInputController({ board, renderer, engine, face, hooks = {
 
   function handleDoubleClick(event) {
     const index = renderer.indexFromTarget(event.target);
-    if (index === null || engine.isLocked()) return;
+    if (index === null || blocked() || event.button !== 0) return;
     const cell = cellAt(index);
     if (cell && cell.open && cell.adjacent > 0) chordAt(index);
     syncFace();
@@ -174,14 +182,19 @@ export function createInputController({ board, renderer, engine, face, hooks = {
     event.stopPropagation();
   }
 
-  function moveCursor(delta) {
-    const total = engine.state.rows * engine.state.cols;
-    if (total === 0) return;
+  function setCursor(index) {
+    renderer.setCursor(index);
+    renderer.getCellElement(index)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function moveCursor(dx, dy) {
+    const { rows, cols } = engine.state;
     const current = renderer.getCursor();
-    let next;
-    if (current === null) next = 0;
-    else next = Math.max(0, Math.min(total - 1, current + delta));
-    renderer.setCursor(next);
+    if (current === null) return setCursor(0);
+    const row = Math.floor(current / cols) + dy;
+    const col = current % cols + dx;
+    if (row < 0 || row >= rows || col < 0 || col >= cols) return;
+    setCursor(row * cols + col);
   }
 
   function activateCursor() {
@@ -199,26 +212,30 @@ export function createInputController({ board, renderer, engine, face, hooks = {
 
   function handleKeyDown(event) {
     // 终局后棋盘完全锁定：方向键光标也不再移动
-    if (engine.isLocked()) return;
+    if (blocked() || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.repeat && [' ', 'Enter', 'f', 'F'].includes(event.key)) {
+      event.preventDefault();
+      return;
+    }
     const cols = engine.state.cols;
     switch (event.key) {
       case 'ArrowLeft':
-        moveCursor(-1);
+        moveCursor(-1, 0);
         break;
       case 'ArrowRight':
-        moveCursor(1);
+        moveCursor(1, 0);
         break;
       case 'ArrowUp':
-        moveCursor(-cols);
+        moveCursor(0, -1);
         break;
       case 'ArrowDown':
-        moveCursor(cols);
+        moveCursor(0, 1);
         break;
       case 'Home':
-        renderer.setCursor(0);
+        setCursor(0);
         break;
       case 'End':
-        renderer.setCursor(engine.state.rows * cols - 1);
+        setCursor(engine.state.rows * cols - 1);
         break;
       case ' ':
       case 'Enter':
@@ -237,14 +254,11 @@ export function createInputController({ board, renderer, engine, face, hooks = {
   }
 
   function handleDocumentMouseUp(event) {
-    if (!leftDown && !rightDown && !middleDown) return;
-    if (renderer.indexFromTarget(event.target) === null) {
-      if (event.button === 0) leftDown = false;
-      else if (event.button === 2) rightDown = false;
-      else if (event.button === 1) middleDown = false;
-      clearPress();
-      syncFace();
-    }
+    if ((leftDown || rightDown || middleDown) && !board.contains(event.target)) resetPress();
+  }
+
+  function handleVisibilityChange() {
+    if (doc.hidden) resetPress();
   }
 
   function resetPress() {
@@ -262,7 +276,10 @@ export function createInputController({ board, renderer, engine, face, hooks = {
   board.addEventListener('dblclick', handleDoubleClick);
   board.addEventListener('contextmenu', handleContextMenu);
   board.addEventListener('keydown', handleKeyDown);
-  document.addEventListener('mouseup', handleDocumentMouseUp);
+  doc.addEventListener('mouseup', handleDocumentMouseUp);
+  doc.addEventListener('visibilitychange', handleVisibilityChange);
+  board.addEventListener('pointercancel', resetPress);
+  view?.addEventListener('blur', resetPress);
 
   return {
     destroy() {
@@ -272,7 +289,10 @@ export function createInputController({ board, renderer, engine, face, hooks = {
       board.removeEventListener('dblclick', handleDoubleClick);
       board.removeEventListener('contextmenu', handleContextMenu);
       board.removeEventListener('keydown', handleKeyDown);
-      document.removeEventListener('mouseup', handleDocumentMouseUp);
+      doc.removeEventListener('mouseup', handleDocumentMouseUp);
+      doc.removeEventListener('visibilitychange', handleVisibilityChange);
+      board.removeEventListener('pointercancel', resetPress);
+      view?.removeEventListener('blur', resetPress);
     },
     syncFace,
     resetPress,

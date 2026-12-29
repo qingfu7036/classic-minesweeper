@@ -57,6 +57,8 @@ export function createLedDisplay(container, { digits = 3 } = {}) {
 
   function setValue(value, label) {
     const text = formatCounterText(value, digits);
+    // 大雷区连续插旗时多个真实数值可能共用同一个三位数显示。
+    if (label && label !== container.getAttribute('aria-label')) container.setAttribute('aria-label', label);
     if (text === current) return text;
     current = text;
     for (let i = 0; i < digits; i += 1) {
@@ -68,7 +70,6 @@ export function createLedDisplay(container, { digits = 3 } = {}) {
       }
     }
     container.dataset.value = text;
-    if (label) container.setAttribute('aria-label', label);
     return text;
   }
 

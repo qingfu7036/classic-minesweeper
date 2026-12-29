@@ -11,7 +11,7 @@ export function formatElapsedSeconds(elapsedMs, max = 999) {
 /** 毫秒 → `12.34 秒` / `1 分 05.20 秒` 之类的人类可读文本（用于成绩与历史）。 */
 export function formatDuration(elapsedMs) {
   if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return '—';
-  const totalSeconds = elapsedMs / 1000;
+  const totalSeconds = Math.round(elapsedMs / 10) / 100;
   if (totalSeconds < 60) return `${totalSeconds.toFixed(2)} 秒`;
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds - minutes * 60;

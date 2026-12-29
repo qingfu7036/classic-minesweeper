@@ -11,7 +11,7 @@ import { GAME_STATUS, MARK } from '../src/game/config.js';
 import { computeAdjacent } from '../src/game/boardGenerator.js';
 
 /** 构造 3×3 棋盘，左上角一颗地雷，中心格数字为 1。 */
-function setup() {
+function setup(hooks = {}) {
   document.body.innerHTML = '';
   const board = document.createElement('div');
   board.className = 'board';
@@ -38,7 +38,7 @@ function setup() {
     renderer,
     engine,
     face,
-    hooks: { onAction: (payload) => actions.push(payload) },
+    hooks: { ...hooks, onAction: (payload) => actions.push(payload) },
   });
 
   const cellAt = (index) => renderer.getCellElement(index);
@@ -98,13 +98,109 @@ describe('鼠标交互', () => {
 
   it('按住右键拖动可以连续标记，且同一格不会被重复循环', () => {
     ctx.press(6, 2);
-    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-    ctx.cellAt(8).dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
+    ctx.cellAt(8).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
     expect(ctx.engine.state.board[6].mark).toBe(MARK.FLAG);
     expect(ctx.engine.state.board[7].mark).toBe(MARK.FLAG);
     expect(ctx.engine.state.board[8].mark).toBe(MARK.FLAG);
     ctx.release(8, 2);
+  });
+
+  it('在棋盘外松开右键后再次拖动，会重新计算本次拖动经过的格子', () => {
+    ctx.press(6, 2);
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 2 }));
+    ctx.press(8, 2);
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
+    ctx.release(7, 2);
+    expect(ctx.engine.state.board[7].mark).toBe(MARK.QUESTION);
+  });
+
+  it('失去焦点、取消指针或漏收松开事件后仅移动鼠标不会误插旗', () => {
+    ctx.press(6, 2);
+    window.dispatchEvent(new Event('blur'));
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
+    ctx.press(6, 2);
+    ctx.board.dispatchEvent(new Event('pointercancel'));
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 2 }));
+    ctx.press(6, 2);
+    ctx.cellAt(7).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 0 }));
+    expect(ctx.face.get()).toBe('smile');
+    expect(ctx.engine.state.board[7].mark).toBe(MARK.NONE);
+  });
+
+  it('在插错旗的数字上单击右键不会意外触雷', () => {
+    ctx.engine.open(4);
+    ctx.engine.mark(1);
+    ctx.click(4, 2);
+    expect(ctx.engine.status).toBe(GAME_STATUS.PLAYING);
+    expect(ctx.engine.state.board[0].open).toBe(false);
+    expect(ctx.actions).toEqual([]);
+  });
+
+  it('左键按住已打开数字，原格内轻微移动后仍能快速开格', () => {
+    ctx.engine.open(4);
+    ctx.engine.mark(0);
+    ctx.press(4, 0);
+    ctx.cellAt(4).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1, clientX: 1 }));
+    ctx.release(4, 0);
+    expect(ctx.actions.map((item) => item.type)).toEqual(['chord']);
+    expect(ctx.engine.status).toBe(GAME_STATUS.WON);
+  });
+
+  it.each([[0, 2], [2, 0]])('先后按下鼠标键 %i、%i 后，快速开格仅执行一次', (first, second) => {
+    ctx.engine.open(4);
+    ctx.press(4, first);
+    ctx.press(4, second);
+    ctx.release(4, first);
+    ctx.release(4, second);
+    expect(ctx.actions.map((item) => item.type)).toEqual(['chord']);
+  });
+
+  it('从数字上按住左键移至相邻未开格，松开不会直接踩雷', () => {
+    ctx.engine.open(4);
+    ctx.press(4, 0);
+    ctx.cellAt(0).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1 }));
+    ctx.release(0, 0);
+    expect(ctx.engine.status).toBe(GAME_STATUS.PLAYING);
+    expect(ctx.actions).toEqual([]);
+  });
+
+  it('新局重建后忽略上一局的松键事件', () => {
+    ctx.press(4, 0);
+    ctx.controller.resetPress();
+    ctx.engine.newGame('beginner');
+    ctx.renderer.build(ctx.engine.state);
+    ctx.release(4, 0);
+    expect(ctx.engine.status).toBe(GAME_STATUS.READY);
+    expect(ctx.engine.state.minesPlaced).toBe(false);
+  });
+
+  it('blocked 拦截棋盘输入，beforeOpen 接管鼠标与键盘开格', () => {
+    ctx.controller.destroy();
+    let blocked = true;
+    const opened = [];
+    ctx = setup({
+      blocked: () => blocked,
+      beforeOpen: (index) => {
+        opened.push(index);
+        return true;
+      },
+    });
+    const key = (key) => ctx.board.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    ctx.click(4);
+    ctx.click(4, 2);
+    key('Home');
+    expect(ctx.actions).toEqual([]);
+    expect(ctx.renderer.getCursor()).toBeNull();
+    blocked = false;
+    ctx.click(4);
+    key('Home');
+    key('Enter');
+    expect(opened).toEqual([4, 0]);
+    expect(ctx.actions).toEqual([]);
+    expect(ctx.engine.status).toBe(GAME_STATUS.PLAYING);
   });
 
   it('右键菜单被阻止', () => {
@@ -194,6 +290,25 @@ describe('键盘交互', () => {
     expect(ctx.renderer.getCursor()).toBe(8);
     key('ArrowRight');
     expect(ctx.renderer.getCursor()).toBe(8);
+  });
+
+  it('左右不会跨行，上下触边时保留原列', () => {
+    key('Home');
+    key('ArrowDown');
+    key('ArrowLeft');
+    expect(ctx.renderer.getCursor()).toBe(3);
+    key('ArrowRight');
+    key('ArrowRight');
+    key('ArrowRight');
+    expect(ctx.renderer.getCursor()).toBe(5);
+    key('ArrowUp');
+    key('ArrowUp');
+    expect(ctx.renderer.getCursor()).toBe(2);
+    key('ArrowLeft');
+    key('ArrowDown');
+    key('ArrowDown');
+    key('ArrowDown');
+    expect(ctx.renderer.getCursor()).toBe(7);
   });
 
   it('F 键切换当前光标格的标记', () => {

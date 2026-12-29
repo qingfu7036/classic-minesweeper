@@ -12,6 +12,8 @@ import './styles/menus.css';
 import './styles/controls.css';
 import './styles/board.css';
 import './styles/dialogs.css';
+import './styles/tools.css';
+import { createRounds } from './services/rounds.js';
 
 import { GAME_STATUS, STORAGE_KEYS, STANDARD_DIFFICULTIES, UI_SCALES, getDifficulty } from './game/config.js';
 import { GAME_EVENT, createGameEngine } from './game/gameEngine.js';
@@ -40,7 +42,7 @@ import { createNotifier } from './ui/notifications.js';
 import { createInputController } from './ui/inputController.js';
 import { formatDuration, formatElapsedSeconds } from './utils/formatTime.js';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 /** 本地自生成音效（scripts/generate-sounds.mjs 生成）。 */
 const SOUND_URLS = {
   reveal: new URL('./assets/sounds/reveal.wav', import.meta.url).href,
@@ -59,6 +61,8 @@ function collectElements(doc) {
     'timeCounter',
     'faceButton',
     'board',
+    'boardCover',
+    'pauseToggle',
     'statusText',
     'dialogs',
     'toasts',
@@ -99,7 +103,7 @@ export function bootApp(doc = document) {
   const engine = createGameEngine({ allowQuestion: settings.get('allowQuestion') });
   const renderer = createBoardRenderer(els.board);
   const face = createFaceRenderer(els.faceButton);
-  const mineLed = createLedDisplay(els.mineCounter, { digits: 3 });
+  let mineLed = createLedDisplay(els.mineCounter, { digits: 3 });
   const timeLed = createLedDisplay(els.timeCounter, { digits: 3 });
 
   const desktop = view.desktop && view.desktop.isDesktop ? view.desktop : null;
@@ -193,6 +197,11 @@ export function bootApp(doc = document) {
     const state = engine.state;
     const flagCount = state.flags;
     const remaining = engine.getMineCounter();
+    const digits = Math.max(3, String(remaining).length);
+    if (digits !== mineLed.digits) {
+      els.mineCounter.replaceChildren();
+      mineLed = createLedDisplay(els.mineCounter, { digits });
+    }
     mineLed.setValue(remaining, `剩余地雷 ${remaining}`);
     timeLed.setValue(formatElapsedSeconds(engine.getElapsedMs()), '计时');
 
@@ -206,8 +215,11 @@ export function bootApp(doc = document) {
     // 状态栏与雷区同宽，文字过长会以省略号截断（鼠标悬停可看全文）
     const statusText =
       `${label} ${state.cols}×${state.rows} · ${state.mines} 雷 · 已打开 ${opened}/${safeTotal} · 红旗 ${flagCount}`;
-    els.statusText.textContent = statusText;
-    els.statusText.title = statusText;
+    const prefix = rounds.describe();
+    const fullText = (prefix ? prefix + ' · ' : '') + statusText;
+    els.statusText.textContent = fullText;
+    els.statusText.title = fullText;
+    rounds.sync();
 
     const config = state.config;
     const activeId = config.custom ? 'difficulty.custom' : `difficulty.${config.id}`;
@@ -217,7 +229,7 @@ export function bootApp(doc = document) {
   function ensureTickLoop() {
     if (tickHandle !== null || typeof view.setInterval !== 'function') return;
     tickHandle = view.setInterval(() => {
-      if (engine.status === GAME_STATUS.PLAYING) {
+      if (engine.status === GAME_STATUS.PLAYING && !engine.paused) {
         timeLed.setValue(formatElapsedSeconds(engine.getElapsedMs()), '计时');
       }
     }, 200);
@@ -290,13 +302,32 @@ export function bootApp(doc = document) {
     const payload = event.payload;
     const won = payload.result === 'win';
 
-    const { bestUpdated, best } = records.recordGame(payload);
-    const achievementOutcome = achievements.handleGameFinished(payload);
+    const owned = rounds.onFinish();
 
     face.set(won ? 'win' : 'dead');
     syncChrome();
     audio.play(won ? 'win' : 'explode');
 
+    if (!owned) return;
+    if (engine.state.practice) {
+      notifier.toast({ title: won ? '练习通关' : '练习结束', text: '回放已保存，本局不计入正式成绩。' });
+      return;
+    }
+    withScoreLock(() => recordFinished(payload, won));
+  }
+
+  // Web Locks serializes the two read-modify-write operations across tabs.
+  // The desktop shell is single-instance. Older browsers still reload before writing.
+  function withScoreLock(action) {
+    if (!desktop && view.navigator?.locks?.request) {
+      return view.navigator.locks.request('classic-minesweeper:scores', action);
+    }
+    return action();
+  }
+
+  function recordFinished(payload, won) {
+    const { bestUpdated, best } = records.recordGame(payload);
+    const achievementOutcome = achievements.handleGameFinished(payload);
     for (const def of achievementOutcome.unlocked) notifier.achievement(def);
 
     if (won) {
@@ -315,11 +346,13 @@ export function bootApp(doc = document) {
   function handleEngineEvent(event) {
     switch (event.type) {
       case GAME_EVENT.NEW:
+        rounds.onNew();
         renderer.build(engine.state);
         applyLayout();
         syncChrome();
         break;
       case GAME_EVENT.CELLS:
+        rounds.clearHint();
         renderer.update(event.indexes);
         if (event.reason === 'open' || event.reason === 'chord') audio.play('reveal');
         else if (event.reason === 'mark') audio.play('flag');
@@ -329,6 +362,7 @@ export function bootApp(doc = document) {
         syncChrome();
         break;
       case GAME_EVENT.STATE:
+        rounds.save();
         syncChrome();
         break;
       case GAME_EVENT.FINISHED:
@@ -358,7 +392,7 @@ export function bootApp(doc = document) {
       okLabel: '清除',
     });
     if (!ok) return;
-    records.reset();
+    await withScoreLock(() => records.reset());
     notifier.toast({ title: '成绩与统计已清除' });
     return showRecords(dialogs, records);
   }
@@ -377,6 +411,9 @@ export function bootApp(doc = document) {
   }
 
   function handleCommand(id) {
+    if (['game.retry', 'game.replay', 'game.hint', 'game.noGuess', 'game.favorites', 'game.pause'].includes(id)) {
+      return rounds.command(id).then(syncChrome);
+    }
     switch (id) {
       case 'game.new':
         restartCurrent();
@@ -393,6 +430,7 @@ export function bootApp(doc = document) {
         break;
       case 'records':
       case 'help.records':
+        records.refresh();
         showRecords(dialogs, records);
         break;
       case 'help.rules':
@@ -402,6 +440,7 @@ export function bootApp(doc = document) {
         showControls(dialogs);
         break;
       case 'help.achievements':
+        achievements.refresh();
         showAchievements(dialogs, achievements);
         break;
       case 'help.about':
@@ -475,10 +514,16 @@ export function bootApp(doc = document) {
   /* ---------- 键盘与音频解锁 ---------- */
   function handleDocumentKeyDown(event) {
     if (dialogs.isOpen()) return;
-    if (event.key === 'F2') {
+    if (event.altKey || event.metaKey) return;
+    const key = event.key.toLowerCase();
+    const command = event.ctrlKey ? (key === 'r' && !event.shiftKey ? 'game.retry' : null)
+      : ({ p: 'game.pause', h: 'game.hint', f2: 'game.new' })[key];
+    if (command) {
       event.preventDefault();
-      restartCurrent();
-      audio.play('newGame');
+      if (!event.repeat) {
+        menu.close();
+        handleCommand(command);
+      }
       return;
     }
     if (event.key === 'Escape') menu.close();
@@ -491,7 +536,15 @@ export function bootApp(doc = document) {
   }
 
   /* ---------- 装配 ---------- */
-  const input = createInputController({ board: els.board, renderer, engine, face });
+  const rounds = createRounds({
+    engine, storage, renderer, dialogs, menu, notifier, els, view,
+    onConfig: persistSession, resetInput: () => input.resetPress(),
+    startCustom: c => startGame({ ...c, custom: true, id: 'custom', label: '自定义' }),
+  });
+  const input = createInputController({ board: els.board, renderer, engine, face, hooks: {
+    beforeOpen: rounds.beforeOpen,
+    blocked: () => rounds.generating() || dialogs.isOpen(),
+  } });
 
   els.faceButton.addEventListener('click', () => {
     restartCurrent();
@@ -505,9 +558,13 @@ export function bootApp(doc = document) {
   doc.addEventListener('keydown', unlockAudio, true);
   if (typeof view.addEventListener === 'function') view.addEventListener('resize', applyLayout);
 
-  engine.subscribe(handleEngineEvent);
+  const unsubscribe = engine.subscribe(handleEngineEvent);
   applySettings();
-  startGame(restoreInitialConfig());
+  if (!rounds.restore()) startGame(restoreInitialConfig());
+  else syncChrome();
+  const onHidden = () => { if (doc.hidden) rounds.checkpoint(); };
+  doc.addEventListener('visibilitychange', onHidden);
+  if (desktop?.onClosing) desktop.onClosing(rounds.checkpoint);
   ensureTickLoop();
 
   return {
@@ -528,6 +585,13 @@ export function bootApp(doc = document) {
     handleCommand,
     destroy() {
       if (tickHandle !== null) view.clearInterval(tickHandle);
+      unsubscribe();
+      doc.removeEventListener('keydown', handleDocumentKeyDown);
+      doc.removeEventListener('keydown', unlockAudio, true);
+      doc.removeEventListener('pointerdown', unlockAudio, true);
+      doc.removeEventListener('visibilitychange', onHidden);
+      view.removeEventListener('resize', applyLayout);
+      rounds.dispose();
       input.destroy();
       menu.destroy();
       dialogs.closeAll();

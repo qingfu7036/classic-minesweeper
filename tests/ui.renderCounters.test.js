@@ -80,6 +80,15 @@ describe('LED 显示', () => {
     expect(led.getValue()).toBe('042');
   });
 
+  it('即使 LED 因三位上限未变化也要刷新读屏标签', () => {
+    const container = document.createElement('div');
+    const led = createLedDisplay(container);
+    led.setValue(1200, '剩余地雷 1200');
+    led.setValue(1199, '剩余地雷 1199');
+    expect(led.getValue()).toBe('999');
+    expect(container.getAttribute('aria-label')).toBe('剩余地雷 1199');
+  });
+
   it('可以设置无障碍标签', () => {
     const container = document.createElement('div');
     const led = createLedDisplay(container, { digits: 3 });

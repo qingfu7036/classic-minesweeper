@@ -109,7 +109,12 @@ export function createAchievementService({ storage, clock = () => Date.now() } =
   }
 
   /** 记录一局结束（只应由引擎的 finished 事件调用）。 */
+  function refresh() {
+    state = sanitize(storage.read(STORAGE_KEYS.achievements, null));
+  }
+
   function handleGameFinished(result) {
+    refresh();
     const won = result.result === 'win';
     const progress = state.progress;
 
@@ -151,6 +156,7 @@ export function createAchievementService({ storage, clock = () => Date.now() } =
 
   return {
     handleGameFinished,
+    refresh,
     reevaluate,
     list() {
       return ACHIEVEMENTS.map((def) => ({

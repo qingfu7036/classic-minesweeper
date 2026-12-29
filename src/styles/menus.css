@@ -38,11 +38,13 @@
 }
 
 .menu__popup {
-  position: absolute;
-  top: calc(100% + 1px);
-  left: 0;
+  position: fixed;
+  zoom: calc(1 / var(--ui-scale, 1));
   z-index: 60;
-  min-width: 200px;
+  width: min(200px, calc(100vw - 4px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 3px;
   background: #f8f8f8;
   border: 1px solid #a6a6a6;
@@ -68,6 +70,7 @@
 }
 
 .menu__item:hover:not([disabled]),
+.menu__item:focus-visible,
 .menu__item.is-active {
   background: var(--accent-soft-2);
   border-color: #a8d0f0;
@@ -108,7 +111,7 @@
 
 .menu__shortcut {
   margin-left: auto;
-  padding-left: 26px;
+  padding-left: 4px;
   color: #7b7b7b;
   font-size: 11px;
 }
@@ -124,4 +127,15 @@
   padding: 4px 12px 3px;
   color: #7b7b7b;
   font-size: 11px;
+}
+
+@media (max-width: 220px), (max-height: 390px) {
+  .menu__item {
+    gap: 4px;
+    padding: 3px 6px 3px 21px;
+  }
+
+  .menu__separator {
+    margin-block: 2px;
+  }
 }

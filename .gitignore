@@ -21,3 +21,8 @@ Thumbs.db
 *.local
 .vscode/
 .idea/
+
+# Private game data
+legacy.json
+migration.ok
+*.ldb

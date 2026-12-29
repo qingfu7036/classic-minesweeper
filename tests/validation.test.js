@@ -118,3 +118,9 @@ describe('难度配置', () => {
     }
   });
 });
+
+it('百分之一秒四舍五入时进位到下一分钟', () => {
+  expect(formatDuration(59999)).toBe('1 分 00.00 秒');
+  expect(formatDuration(119999)).toBe('2 分 00.00 秒');
+  expect(formatDuration(119994)).toBe('1 分 59.99 秒');
+});

@@ -111,6 +111,39 @@ describe('菜单栏', () => {
     expect(item.querySelector('.menu__shortcut').textContent).toBe('F2');
   });
 
+  it('快捷键和禁用状态在切换暂停按钮文字后保持正确', () => {
+    menu.setEnabled('game.pause', false);
+    menu.setLabel('game.pause', '继续');
+    const pause = menu.getItem('game.pause');
+    expect(pause.querySelector('.menu__item-label').textContent).toBe('继续');
+    expect(pause.querySelector('.menu__shortcut').textContent).toBe('P');
+    expect(pause.disabled).toBe(true);
+    menu.setChecked('game.noGuess', true);
+    expect(menu.getItem('game.noGuess').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('收起时从焦点菜单切换，展开后可以立即用上下键进入菜单', () => {
+    const settings = container.querySelector('[data-menu="settings"] .menu__button');
+    const help = container.querySelector('[data-menu="help"] .menu__button');
+    const key = (key) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    settings.focus();
+    key('ArrowRight');
+    expect(document.activeElement).toBe(help);
+    key('ArrowLeft');
+    expect(document.activeElement).toBe(settings);
+    settings.click();
+    key('ArrowDown');
+    expect(document.activeElement).toBe(menu.getItem('setting.sound'));
+    key('ArrowRight');
+    expect(document.activeElement).toBe(menu.getItem('help.rules'));
+    key('Escape');
+    expect(document.activeElement).toBe(help);
+    key('ArrowUp');
+    expect(document.activeElement).toBe(menu.getItem('help.about'));
+    window.dispatchEvent(new Event('blur'));
+    expect(menu.isOpen()).toBe(false);
+  });
+
   it('destroy 后清空 DOM 并移除全局监听', () => {
     menu.destroy();
     expect(container.children).toHaveLength(0);

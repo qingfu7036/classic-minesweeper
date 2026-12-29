@@ -5,15 +5,16 @@
 import {
   GAME_STATUS,
   MARK,
+  CUSTOM_LIMITS,
   DEFAULT_DIFFICULTY,
   STANDARD_DIFFICULTIES,
   getDifficulty,
   maxMinesFor,
 } from './config.js';
-import { createBoard, placeMines } from './boardGenerator.js';
+import { createBoard, placeMines, computeAdjacent, neighborIndexes } from './boardGenerator.js';
 import { revealAt, chordAt, REVEAL_STATUS } from './reveal.js';
 import { cycleMark, countFlags } from './marking.js';
-import { applyLoss, applyWin, buildResult, countOpenedSafeCells, isBoardCleared } from './winLose.js';
+import { applyLoss, applyWin, buildResult } from './winLose.js';
 
 /** 事件类型常量，UI 与测试都从这里引用，避免字符串拼写错误。 */
 export const GAME_EVENT = {
@@ -30,13 +31,11 @@ export function normalizeConfig(source) {
   // 未显式声明 custom 时：只有标准难度 id 才按标准难度处理，其余一律视为自定义，
   // 避免自定义棋盘的战绩污染标准难度记录/成就。
   const custom = raw.custom === undefined ? !STANDARD_DIFFICULTIES.includes(raw.id) : Boolean(raw.custom);
-  const rows = Math.trunc(raw.rows);
-  const cols = Math.trunc(raw.cols);
-  const mines = Math.trunc(raw.mines);
+  const { rows, cols, mines } = raw;
   const total = rows * cols;
 
-  if (!Number.isInteger(rows) || rows < 1) throw new RangeError('行数必须是正整数');
-  if (!Number.isInteger(cols) || cols < 1) throw new RangeError('列数必须是正整数');
+  if (!Number.isInteger(rows) || rows < 1 || rows > CUSTOM_LIMITS.maxRows) throw new RangeError('行数超出范围或不是整数');
+  if (!Number.isInteger(cols) || cols < 1 || cols > CUSTOM_LIMITS.maxCols) throw new RangeError('列数超出范围或不是整数');
   if (!Number.isInteger(mines) || mines < 1) throw new RangeError('地雷数必须是正整数');
   if (mines > maxMinesFor(rows, cols)) {
     throw new RangeError(`地雷数超过该棋盘允许的上限（${maxMinesFor(rows, cols)}）`);
@@ -62,6 +61,11 @@ function buildState(config) {
     mines: config.mines,
     board: createBoard(config.rows, config.cols),
     minesPlaced: false,
+    firstIndex: null,
+    actions: [],
+    practice: false,
+    paused: false,
+    pausedMs: 0,
     flags: 0,
     openedSafe: 0,
     safeTotal: config.total - config.mines,
@@ -72,6 +76,18 @@ function buildState(config) {
     misflags: 0,
     moves: 0,
   };
+}
+
+function validLayout(config, firstIndex, mineIndexes) {
+  if (!Array.isArray(mineIndexes) || mineIndexes.length !== config.mines) return false;
+  if (!Number.isInteger(firstIndex) || firstIndex < 0 || firstIndex >= config.total) return false;
+  const excluded = new Set([firstIndex, ...neighborIndexes(firstIndex, config.rows, config.cols)]);
+  if (config.total - excluded.size < config.mines) return false;
+  for (const i of mineIndexes) {
+    if (!Number.isInteger(i) || i < 0 || i >= config.total || excluded.has(i)) return false;
+    excluded.add(i);
+  }
+  return true;
 }
 
 /**
@@ -98,25 +114,32 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
   }
 
   function isLocked() {
-    return state.status === GAME_STATUS.WON || state.status === GAME_STATUS.LOST;
+    return state.paused || state.status === GAME_STATUS.WON || state.status === GAME_STATUS.LOST;
   }
 
   function elapsedMs() {
+    if (state.paused) return state.pausedMs;
     if (state.startedAt === null) return 0;
     const end = state.endedAt === null ? now() : state.endedAt;
-    return Math.max(0, end - state.startedAt);
+    return Math.max(state.actions.at(-1)?.at ?? 0, Math.floor(end - state.startedAt));
   }
 
-  function startIfNeeded(firstIndex) {
-    if (state.minesPlaced) return;
-    placeMines({
-      board: state.board,
-      rows: state.rows,
-      cols: state.cols,
-      mines: state.mines,
-      safeIndex: firstIndex,
-      rng,
-    });
+  function start(firstIndex, mineIndexes) {
+    if (mineIndexes !== undefined) {
+      if (!validLayout(state.config, firstIndex, mineIndexes)) return false;
+      for (const i of mineIndexes) state.board[i].mine = true;
+      computeAdjacent(state.board, state.rows, state.cols);
+    } else {
+      placeMines({
+        board: state.board,
+        rows: state.rows,
+        cols: state.cols,
+        mines: state.mines,
+        safeIndex: firstIndex,
+        rng,
+      });
+    }
+    state.firstIndex = firstIndex;
     state.minesPlaced = true;
     state.status = GAME_STATUS.PLAYING;
     state.startedAt = now();
@@ -126,7 +149,7 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
       if (!cell.mine && cell.mark === MARK.FLAG) state.misflags += 1;
     }
 
-    emit({ type: GAME_EVENT.STARTED, elapsedMs: 0 });
+    return true;
   }
 
   /** 统一的终局出口：冻结计时、发状态事件与结果事件。 */
@@ -143,13 +166,13 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
     state.status = GAME_STATUS.WON;
     const { autoFlagged } = applyWin(state);
     state.flags = countFlags(state.board);
-    state.openedSafe = countOpenedSafeCells(state.board);
-    if (autoFlagged.length > 0) emit({ type: GAME_EVENT.CELLS, indexes: autoFlagged, reason: 'win' });
+    // 已经手动插完旗时仍需刷新整盘的锁定样式和无障碍属性。
+    emit({ type: GAME_EVENT.CELLS, indexes: autoFlagged, reason: 'win' });
     return finish('win');
   }
 
   function checkWin() {
-    if (!isBoardCleared(state)) return null;
+    if (state.openedSafe !== state.safeTotal) return null;
     return win();
   }
 
@@ -166,6 +189,12 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
     return finish('loss');
   }
 
+  function replaceState(next) {
+    state = next;
+    emit({ type: GAME_EVENT.NEW, config: state.config });
+    emit({ type: GAME_EVENT.STATE });
+  }
+
   const api = {
     subscribe(listener) {
       listeners.add(listener);
@@ -180,6 +209,9 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
     get status() {
       return state.status;
     },
+    get paused() {
+      return state.paused;
+    },
     isLocked,
     getElapsedMs: elapsedMs,
     setOptions(next) {
@@ -191,11 +223,76 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
 
     /** 按配置或难度 id 开新局（清空棋盘、标记、计时与统计）。 */
     newGame(source = state.config) {
-      const config = normalizeConfig(source);
-      state = buildState(config);
-      emit({ type: GAME_EVENT.NEW, config });
-      emit({ type: GAME_EVENT.STATE });
+      replaceState(buildState(normalizeConfig(source)));
       return state;
+    },
+
+    pause() {
+      if (state.status !== GAME_STATUS.PLAYING || state.paused) return false;
+      state.pausedMs = elapsedMs();
+      state.paused = true;
+      emit({ type: GAME_EVENT.STATE });
+      return true;
+    },
+
+    resume() {
+      if (!state.paused) return false;
+      state.startedAt = now() - state.pausedMs;
+      state.paused = false;
+      state.pausedMs = 0;
+      emit({ type: GAME_EVENT.STATE });
+      return true;
+    },
+
+    setPractice() {
+      if (state.practice || isLocked()) return false;
+      state.practice = true;
+      emit({ type: GAME_EVENT.STATE });
+      return true;
+    },
+
+    /** 只存雷的位置、有效操作和已用时间，棋盘状态和统计均由操作重建。 */
+    snapshot() {
+      const mineIndexes = [];
+      for (let i = 0; i < state.board.length; i++) {
+        if (state.board[i].mine) mineIndexes.push(i);
+      }
+      return {
+        version: 1,
+        config: { ...state.config },
+        mineIndexes,
+        firstIndex: state.firstIndex,
+        actions: state.actions.map((action) => ({ ...action })),
+        elapsedMs: elapsedMs(),
+        status: state.status,
+        paused: state.paused,
+        practice: state.practice,
+      };
+    },
+
+    /** 先在隔离引擎中校验整份存档，成功后一次性提交，避免产生历史成绩事件。 */
+    restore(snapshot) {
+      if (![GAME_STATUS.READY, GAME_STATUS.PLAYING].includes(snapshot?.status)) return false;
+      const next = rebuild(snapshot, snapshot.actions?.length);
+      if (!next) return false;
+      if (next.minesPlaced) {
+        next.paused = true;
+        next.pausedMs = snapshot.elapsedMs;
+        next.startedAt = now() - next.pausedMs;
+      }
+      replaceState(next);
+      return true;
+    },
+
+    /** 原局重玩自动打开原来的第一格，避免再随机布雷。 */
+    replay(snapshot) {
+      if (!rebuild(snapshot, snapshot?.actions?.length) || snapshot.firstIndex === null) return false;
+      const fresh = createGameEngine({ now });
+      fresh.newGame(snapshot.config);
+      fresh.setPractice();
+      fresh.open(snapshot.firstIndex, snapshot.mineIndexes);
+      replaceState(fresh.state);
+      return true;
     },
 
     /** 用当前难度重开。 */
@@ -207,7 +304,7 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
      * 左键开格。首次有效开格时生成雷区并开始计时。
      * @returns {{status:string, opened:number[]}}
      */
-    open(index) {
+    open(index, mineIndexes) {
       if (isLocked()) return { status: 'locked', opened: [] };
       // 索引必须是棋盘内的整数：否则可能出现「已布雷计时但本次点击被忽略」的怪状态
       if (!Number.isInteger(index) || index < 0 || index >= state.board.length) {
@@ -216,7 +313,10 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
       const cell = state.board[index];
       if (cell.open || cell.mark === MARK.FLAG) return { status: REVEAL_STATUS.IGNORED, opened: [] };
 
-      startIfNeeded(index);
+      const first = !state.minesPlaced;
+      if (first && !start(index, mineIndexes)) return { status: REVEAL_STATUS.IGNORED, opened: [] };
+      state.actions.push({ type: 'open', index, at: first ? 0 : elapsedMs() });
+      if (first) emit({ type: GAME_EVENT.STARTED, elapsedMs: 0 });
       state.moves += 1;
       const result = revealAt(state, index);
 
@@ -228,7 +328,7 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
         return { status: result.status, opened: [] };
       }
 
-      state.openedSafe = countOpenedSafeCells(state.board);
+      state.openedSafe += result.opened.length;
       emit({ type: GAME_EVENT.CELLS, indexes: result.opened, reason: 'open' });
       const won = checkWin();
       if (won) return { status: 'won', opened: result.opened, payload: won };
@@ -249,6 +349,7 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
 
       if (result.flagDelta > 0 && !before.mine && state.minesPlaced) state.misflags += 1;
       state.flags += result.flagDelta;
+      state.actions.push({ type: 'mark', index, at: elapsedMs(), allowQuestion: Boolean(options.allowQuestion), mark: result.mark });
       emit({ type: GAME_EVENT.CELLS, indexes: [index], reason: 'mark' });
       emit({ type: GAME_EVENT.STATE });
       return result;
@@ -265,6 +366,7 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
       }
       const result = chordAt(state, index);
       if (result.status === REVEAL_STATUS.MINE) {
+        state.actions.push({ type: 'chord', index, at: elapsedMs() });
         state.moves += 1;
         const payload = lose(result.mineIndex);
         return { status: 'lost', opened: [], payload };
@@ -274,7 +376,8 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
         return { status: result.status, opened: [] };
       }
       state.moves += 1;
-      state.openedSafe = countOpenedSafeCells(state.board);
+      state.actions.push({ type: 'chord', index, at: elapsedMs() });
+      state.openedSafe += result.opened.length;
       emit({ type: GAME_EVENT.CELLS, indexes: result.opened, reason: 'chord' });
       const won = checkWin();
       if (won) return { status: 'won', opened: result.opened, payload: won };
@@ -289,4 +392,72 @@ export function createGameEngine({ now = () => Date.now(), rng = Math.random, al
   };
 
   return api;
+}
+
+/** 不从存档接受任意难度标签或标准局尺寸。 */
+function readConfig(config) {
+  if (!config || typeof config.custom !== 'boolean') return null;
+  const { rows, cols, mines } = config;
+  if (![rows, cols, mines].every(Number.isInteger)) return null;
+  if (!config.custom) {
+    if (!STANDARD_DIFFICULTIES.includes(config.id)) return null;
+    const preset = getDifficulty(config.id);
+    if (rows !== preset.rows || cols !== preset.cols || mines !== preset.mines) return null;
+    return normalizeConfig(preset);
+  }
+  if (config.id !== 'custom' || rows < CUSTOM_LIMITS.minRows || cols < CUSTOM_LIMITS.minCols) return null;
+  try {
+    return normalizeConfig({ rows, cols, mines, custom: true });
+  } catch {
+    return null;
+  }
+}
+
+// 复用真实的操作规则。用局内相对时钟重建，回放和载入过程不通知正在游玩的界面。
+function rebuild(snapshot, step) {
+  if (!snapshot || snapshot.version !== 1) return null;
+  const { actions, firstIndex, mineIndexes, elapsedMs, status, paused, practice } = snapshot;
+  if (!Array.isArray(actions) || actions.length > 50_000) return null;
+  if (!Number.isInteger(step) || step < 0 || step > actions.length) return null;
+  if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || !Object.values(GAME_STATUS).includes(status)) return null;
+  if (typeof paused !== 'boolean' || typeof practice !== 'boolean' || (paused && status !== GAME_STATUS.PLAYING)) return null;
+  const config = readConfig(snapshot.config);
+  if (!config) return null;
+  if (status === GAME_STATUS.READY) {
+    if (firstIndex !== null || !Array.isArray(mineIndexes) || mineIndexes.length || elapsedMs !== 0) return null;
+  } else if (!validLayout(config, firstIndex, mineIndexes)) return null;
+
+  let at = 0;
+  const game = createGameEngine({ now: () => at });
+  game.newGame(config);
+  game.state.practice = practice;
+  for (let i = 0; i < step; i++) {
+    const action = actions[i];
+    if (!action || !Number.isSafeInteger(action.at) || action.at < at || action.at > elapsedMs) return null;
+    const { type, index } = action;
+    if (!Number.isInteger(index) || index < 0 || index >= config.total) return null;
+    at = action.at;
+    if (!game.state.minesPlaced && at !== 0) return null;
+    if (type === 'mark') {
+      if (typeof action.allowQuestion !== 'boolean') return null;
+      game.setOptions({ allowQuestion: action.allowQuestion });
+      if (game.mark(index).mark !== action.mark) return null;
+    } else if (type === 'open') {
+      if (!game.state.minesPlaced && index !== firstIndex) return null;
+      game.open(index, mineIndexes);
+    } else if (type === 'chord') {
+      game.chord(index);
+    } else return null;
+    if (game.state.actions.length !== i + 1) return null;
+  }
+  if (step === actions.length && game.status !== status) return null;
+  return game.state;
+}
+
+/** 纯函数。step 为已完成操作数，0 代表尚未操作。此函数不会修改传入的记录。 */
+export function replayFrame(snapshot, step = snapshot?.actions?.length) {
+  const frame = rebuild(snapshot, step);
+  if (!frame) return null;
+  const elapsedMs = step === snapshot.actions.length ? snapshot.elapsedMs : frame.actions.at(-1)?.at ?? 0;
+  return { ...frame, elapsedMs };
 }

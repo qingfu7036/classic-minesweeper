@@ -133,7 +133,7 @@ export function createDialogManager({ root }) {
 
       if (typeof onMount === 'function') onMount(dialog, { close, body, buttons: buttonNodes });
 
-      const initial = dialog.querySelector('input, select, textarea, button.btn--primary, button');
+      const initial = dialog.querySelector('input, select, textarea') ?? dialog.querySelector('button.btn--primary') ?? closeButton;
       if (initial && typeof initial.focus === 'function') initial.focus();
     });
   }
@@ -382,8 +382,14 @@ export function showControls(dialogs) {
       el('li', {}, [kbd('Space'), ' / ', kbd('Enter'), ' 打开光标所在格；已在打开的数字格上则快速开格']),
       el('li', {}, [kbd('F'), ' 对光标所在格插旗 / 切换问号']),
       el('li', {}, [kbd('F2'), ' 新游戏']),
+      el('li', {}, [kbd('P'), ' 暂停或继续，暂停时隐藏雷区']),
+      el('li', {}, [kbd('H'), ' 根据已开数字获得推理提示']),
+      el('li', {}, [kbd('Ctrl + R'), ' 从原来的首格重玩最近完成的一局']),
       el('li', {}, [kbd('Esc'), ' 关闭菜单或对话框']),
     ]),
+    el('h3', { text: '续局与练习' }),
+    el('p', { text: '下次打开会恢复未完成的一局。无猜模式在首击后生成并逐步验证棋盘。成功获取提示或原局重玩会进入练习，成绩和成就不变。' }),
+    el('p', { text: '在游戏菜单查看最近一局的回放，或收藏当前自定义难度。' }),
     el('h3', { text: '窗口' }),
     el('ul', {}, [
       el('li', { text: '网页版：右上角按钮仅用于演示 Win7 窗口视觉，关闭会给出提示。' }),
@@ -454,7 +460,7 @@ export function showRecords(dialogs, records) {
   const winRate = stats.played > 0 ? `${Math.round((stats.won / stats.played) * 100)}%` : '—';
   const historyRows = history.slice(0, 10).map((item) =>
     el('tr', {}, [
-      el('td', { text: `${item.label}${item.custom ? '（自定义）' : ''}` }),
+      el('td', { text: item.custom ? `${item.cols}×${item.rows} · ${item.mines} 雷` : item.label }),
       el('td', { text: item.result === 'win' ? '胜利' : '失败' }),
       el('td', { text: item.result === 'win' ? formatDuration(item.timeMs) : '—' }),
       el('td', { text: formatDate(item.at) }),
